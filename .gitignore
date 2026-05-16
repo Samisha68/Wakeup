@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs and caches
+dist/
+web-build/
+.expo/
+**/.expo/
+.anchor/
+**/.anchor/
+target/
+**/target/
+test-ledger/
+coverage/
+*.tsbuildinfo
+
+# Native build outputs
+app/android/
+app/ios/
+*.apk
+*.aab
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*-keypair.json
+*keypair*.json
+verification-key.json
+mint-authority.json
+id.json
+*.pem
+*.key
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+
+# Generated and local tooling
+.DS_Store
+.agents/
+.claude/
+.qed/
+**/.qed/
+CODEX_CONTEXT.md
+skills-lock.json
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# Large local model files
+app/assets/efficientnet_lite0.tflite

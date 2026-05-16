@@ -1,0 +1,25 @@
+{
+  "name": "wakeup-branding",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Single source of truth for the Wakeup brand. Renders all app icons, splash, notification icon, and the launch video — every asset that ships visually is generated from these React components.",
+  "scripts": {
+    "studio": "remotion studio",
+    "render:icon": "remotion still AppIcon out/icon.png",
+    "render:adaptive-fg": "remotion still AdaptiveForeground out/adaptive-foreground.png",
+    "render:adaptive-bg": "remotion still AdaptiveBackground out/adaptive-background.png",
+    "render:notification": "remotion still NotificationIcon out/notification-icon.png",
+    "render:splash": "remotion still Splash out/splash.png",
+    "render:all": "npm run render:icon && npm run render:adaptive-fg && npm run render:adaptive-bg && npm run render:notification && npm run render:splash"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.0",
+    "typescript": "^5.4.0"
+  }
+}

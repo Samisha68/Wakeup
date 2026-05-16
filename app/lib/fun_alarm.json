@@ -1,0 +1,1757 @@
+{
+  "address": "71VhcKWCz2jVoso9iCqFz4QA8HzurH7YhFx9dmtc45qp",
+  "metadata": {
+    "name": "fun_alarm",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Fun Alarm — no-snooze wager program on Solana"
+  },
+  "instructions": [
+    {
+      "name": "cancel_alarm",
+      "docs": [
+        "Cancel an alarm BEFORE it fires. 90% of the wager (+ rent) is refunded",
+        "to the user; 10% is forfeited to the prize pool as a soft penalty.",
+        "Cannot be called once `alarm_time` has passed."
+      ],
+      "discriminator": [
+        214,
+        136,
+        175,
+        13,
+        48,
+        204,
+        4,
+        173
+      ],
+      "accounts": [
+        {
+          "name": "alarm_escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  97,
+                  114,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "alarm_escrow"
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_distribution",
+      "docs": [
+        "User claims their proportional share for a closed epoch.",
+        "share = floor(user.wake_earned * pool_lamports / total_wake_earned)"
+      ],
+      "discriminator": [
+        204,
+        156,
+        94,
+        85,
+        2,
+        125,
+        232,
+        180
+      ],
+      "accounts": [
+        {
+          "name": "epoch",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "distribution_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  116,
+                  114,
+                  105,
+                  98,
+                  117,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_epoch_claim",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114,
+                  95,
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "epoch_id",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "claim_reward",
+      "docs": [
+        "Called after the user completes the wake challenge. Mints a FLAT WAKE",
+        "reward and records per-epoch accounting.",
+        "",
+        "C-1: the `ClaimReward` context requires `verification_authority` (the",
+        "backend attestation key) to co-sign. The on-chain program cannot see",
+        "the photo, so it trusts the backend's signature that the challenge was",
+        "genuinely completed — the user's signature alone is not sufficient.",
+        "",
+        "`epoch_id` is passed by the client for the PDA seeds and then verified",
+        "against the live Clock-computed epoch — a user can't backdate WAKE."
+      ],
+      "discriminator": [
+        149,
+        95,
+        181,
+        242,
+        94,
+        90,
+        158,
+        162
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wake_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  97,
+                  107,
+                  101,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "alarm_escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  97,
+                  114,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_stats",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "epoch",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_epoch_claim",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114,
+                  95,
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_wake_ata",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wake_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "alarm_escrow",
+            "user_stats"
+          ]
+        },
+        {
+          "name": "verification_authority",
+          "docs": [
+            "C-1: backend attestation authority. The off-chain photo challenge is",
+            "verified by the backend, which co-signs this instruction to vouch the",
+            "wake-up was genuine. Pinned to `config.verification_pubkey` so the user",
+            "alone cannot claim a reward."
+          ],
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "epoch_id",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "close_epoch",
+      "docs": [
+        "Closes an epoch and snapshots the prize pool into a distribution pool.",
+        "",
+        "AUDIT FIX (M1): epochs must be closed strictly in order. `epoch_id` must",
+        "equal `prize_pool.next_epoch_to_close`, which is incremented on success.",
+        "Without this, closing epochs out of order would let one epoch grab the",
+        "whole pool and starve another."
+      ],
+      "discriminator": [
+        13,
+        87,
+        7,
+        133,
+        109,
+        14,
+        83,
+        25
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "epoch",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "distribution_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  116,
+                  114,
+                  105,
+                  98,
+                  117,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "cranker",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "epoch_id",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "deposit_wager",
+      "docs": [
+        "User locks SOL in a personal escrow PDA, plus a flat service fee that",
+        "goes to the prize pool."
+      ],
+      "discriminator": [
+        234,
+        73,
+        235,
+        136,
+        168,
+        103,
+        239,
+        207
+      ],
+      "accounts": [
+        {
+          "name": "alarm_escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  97,
+                  114,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_stats",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "docs": [
+            "Receives the flat deposit fee."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "alarm_time",
+          "type": "i64"
+        },
+        {
+          "name": "challenge_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "wager_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "window_seconds",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "expire_alarm",
+      "docs": [
+        "Crankable by anyone once a window has expired. Wager + escrow rent goes",
+        "to the prize pool; the cranker receives a small bounty from the pool."
+      ],
+      "discriminator": [
+        159,
+        8,
+        34,
+        54,
+        72,
+        10,
+        70,
+        180
+      ],
+      "accounts": [
+        {
+          "name": "alarm_escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  97,
+                  114,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "alarm_escrow.user",
+                "account": "AlarmEscrow"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_stats",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "alarm_escrow.user",
+                "account": "AlarmEscrow"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "crank",
+          "docs": [
+            "Anyone can crank — they're `mut` so they can receive the bounty."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize",
+      "docs": [
+        "One-time setup. `init` on Config means it can never run twice."
+      ],
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wake_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  97,
+                  107,
+                  101,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program",
+          "docs": [
+            "H-1: restricts `initialize` to the program's upgrade authority, so a",
+            "stranger cannot front-run deployment and seize `config.authority`."
+          ],
+          "address": "71VhcKWCz2jVoso9iCqFz4QA8HzurH7YhFx9dmtc45qp"
+        },
+        {
+          "name": "program_data"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "verification_pubkey",
+          "type": "pubkey"
+        },
+        {
+          "name": "epoch_seconds",
+          "type": "u32"
+        },
+        {
+          "name": "claim_window_seconds",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "sweep_epoch",
+      "docs": [
+        "After the claim window, leftover distribution_pool funds roll back into",
+        "the prize pool. Anyone can crank it; the cranker gets a small bounty."
+      ],
+      "discriminator": [
+        187,
+        9,
+        52,
+        111,
+        60,
+        24,
+        52,
+        28
+      ],
+      "accounts": [
+        {
+          "name": "epoch",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  112,
+                  111,
+                  99,
+                  104
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "distribution_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  116,
+                  114,
+                  105,
+                  98,
+                  117,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "epoch_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "prize_pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  105,
+                  122,
+                  101,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "cranker",
+          "docs": [
+            "`mut` so the cranker can receive the bounty."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "_epoch_id",
+          "type": "u32"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "AlarmEscrow",
+      "discriminator": [
+        180,
+        118,
+        146,
+        132,
+        205,
+        69,
+        181,
+        32
+      ]
+    },
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    },
+    {
+      "name": "DistributionPool",
+      "discriminator": [
+        148,
+        80,
+        177,
+        38,
+        240,
+        42,
+        90,
+        237
+      ]
+    },
+    {
+      "name": "Epoch",
+      "discriminator": [
+        93,
+        83,
+        120,
+        89,
+        151,
+        138,
+        152,
+        108
+      ]
+    },
+    {
+      "name": "PrizePool",
+      "discriminator": [
+        51,
+        88,
+        38,
+        85,
+        206,
+        166,
+        162,
+        156
+      ]
+    },
+    {
+      "name": "UserEpochClaim",
+      "discriminator": [
+        79,
+        47,
+        252,
+        20,
+        47,
+        247,
+        132,
+        87
+      ]
+    },
+    {
+      "name": "UserStats",
+      "discriminator": [
+        176,
+        223,
+        136,
+        27,
+        122,
+        79,
+        32,
+        227
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "AlarmCancelled",
+      "discriminator": [
+        246,
+        198,
+        64,
+        197,
+        195,
+        83,
+        204,
+        222
+      ]
+    },
+    {
+      "name": "AlarmClaimed",
+      "discriminator": [
+        52,
+        222,
+        9,
+        210,
+        172,
+        186,
+        138,
+        6
+      ]
+    },
+    {
+      "name": "AlarmExpired",
+      "discriminator": [
+        220,
+        107,
+        125,
+        94,
+        38,
+        13,
+        236,
+        42
+      ]
+    },
+    {
+      "name": "AlarmSet",
+      "discriminator": [
+        135,
+        191,
+        149,
+        207,
+        69,
+        35,
+        159,
+        63
+      ]
+    },
+    {
+      "name": "DistributionClaimed",
+      "discriminator": [
+        28,
+        224,
+        98,
+        55,
+        240,
+        215,
+        209,
+        4
+      ]
+    },
+    {
+      "name": "EpochClosed",
+      "discriminator": [
+        21,
+        4,
+        48,
+        56,
+        29,
+        169,
+        77,
+        42
+      ]
+    },
+    {
+      "name": "EpochSwept",
+      "discriminator": [
+        11,
+        16,
+        10,
+        21,
+        155,
+        190,
+        75,
+        56
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "AlarmInPast",
+      "msg": "Alarm time must be in the future"
+    },
+    {
+      "code": 6001,
+      "name": "AlarmTooFar",
+      "msg": "Alarm cannot be more than 24 hours in the future"
+    },
+    {
+      "code": 6002,
+      "name": "WagerTooSmall",
+      "msg": "Minimum wager is 0.01 SOL (10_000_000 lamports)"
+    },
+    {
+      "code": 6003,
+      "name": "AlreadyClaimed",
+      "msg": "Reward already claimed"
+    },
+    {
+      "code": 6004,
+      "name": "WindowExpired",
+      "msg": "5-minute window has expired — SOL is forfeited"
+    },
+    {
+      "code": 6005,
+      "name": "WindowNotExpired",
+      "msg": "5-minute window has not expired yet — alarm is still active"
+    },
+    {
+      "code": 6006,
+      "name": "AlarmAlreadyFired",
+      "msg": "Cannot cancel — the alarm has already fired"
+    },
+    {
+      "code": 6007,
+      "name": "WrongUser",
+      "msg": "Account does not belong to the expected user"
+    },
+    {
+      "code": 6008,
+      "name": "Unauthorized",
+      "msg": "Only the program authority can call this instruction"
+    },
+    {
+      "code": 6009,
+      "name": "InsufficientFunds",
+      "msg": "Insufficient prize pool balance (after reserving rent)"
+    },
+    {
+      "code": 6010,
+      "name": "WrongEpoch",
+      "msg": "Provided epoch_id does not match the current epoch from Clock"
+    },
+    {
+      "code": 6011,
+      "name": "EpochOutOfOrder",
+      "msg": "Epochs must be closed in order"
+    },
+    {
+      "code": 6012,
+      "name": "EpochAlreadyClosed",
+      "msg": "Epoch has already been closed"
+    },
+    {
+      "code": 6013,
+      "name": "EpochStillOpen",
+      "msg": "Epoch is still open — wait until end_ts has passed"
+    },
+    {
+      "code": 6014,
+      "name": "EpochNotClosed",
+      "msg": "Epoch has not been closed yet — call close_epoch first"
+    },
+    {
+      "code": 6015,
+      "name": "ClaimWindowExpired",
+      "msg": "Claim window for this epoch has expired"
+    },
+    {
+      "code": 6016,
+      "name": "ClaimWindowStillOpen",
+      "msg": "Claim window is still open — cannot sweep yet"
+    },
+    {
+      "code": 6017,
+      "name": "NothingToClaim",
+      "msg": "No lamports available to claim for this user/epoch"
+    },
+    {
+      "code": 6018,
+      "name": "Overflow",
+      "msg": "Arithmetic overflow"
+    },
+    {
+      "code": 6019,
+      "name": "InvalidEpochLength",
+      "msg": "epoch_seconds out of allowed range"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidClaimWindow",
+      "msg": "claim_window_seconds out of allowed range"
+    },
+    {
+      "code": 6021,
+      "name": "AlarmNotFired",
+      "msg": "Alarm has not fired yet — cannot claim before alarm_time"
+    }
+  ],
+  "types": [
+    {
+      "name": "AlarmCancelled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "refunded",
+            "type": "u64"
+          },
+          {
+            "name": "penalty",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AlarmClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "wake_earned",
+            "type": "u64"
+          },
+          {
+            "name": "streak",
+            "type": "u32"
+          },
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AlarmEscrow",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "wager_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "alarm_time",
+            "type": "i64"
+          },
+          {
+            "name": "challenge_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "expiry",
+            "type": "i64"
+          },
+          {
+            "name": "claimed",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AlarmExpired",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "wager_lost",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AlarmSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "alarm_time",
+            "type": "i64"
+          },
+          {
+            "name": "wager_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "challenge_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "verification_pubkey",
+            "type": "pubkey"
+          },
+          {
+            "name": "wake_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "mint_bump",
+            "type": "u8"
+          },
+          {
+            "name": "epoch_start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "epoch_seconds",
+            "type": "u32"
+          },
+          {
+            "name": "claim_window_seconds",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DistributionClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "wake_earned",
+            "type": "u64"
+          },
+          {
+            "name": "share_lamports",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DistributionPool",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Epoch",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "total_wake_earned",
+            "type": "u64"
+          },
+          {
+            "name": "pool_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "amount_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "closed",
+            "type": "bool"
+          },
+          {
+            "name": "claim_deadline_ts",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "EpochClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "pool_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "total_wake_earned",
+            "type": "u64"
+          },
+          {
+            "name": "claim_deadline_ts",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "EpochSwept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "swept_lamports",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PrizePool",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "total_collected",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "next_epoch_to_close",
+            "docs": [
+              "AUDIT FIX (M1): the next epoch_id `close_epoch` will accept. Forces",
+              "epochs to be closed strictly in sequence."
+            ],
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "UserEpochClaim",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "epoch_id",
+            "type": "u32"
+          },
+          {
+            "name": "wake_earned",
+            "type": "u64"
+          },
+          {
+            "name": "claimed",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "UserStats",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "streak",
+            "type": "u32"
+          },
+          {
+            "name": "total_wakes",
+            "type": "u32"
+          },
+          {
+            "name": "total_wagered",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ]
+}

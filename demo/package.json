@@ -1,0 +1,7 @@
+{
+  "name": "fun-alarm-demo",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "npx serve . -p 3456 --no-clipboard"
+  }
+}

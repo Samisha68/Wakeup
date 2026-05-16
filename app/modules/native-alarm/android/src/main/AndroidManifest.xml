@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Receives the AlarmManager broadcast even when the app is killed. -->
+    <receiver
+      android:name="expo.modules.nativealarm.AlarmReceiver"
+      android:exported="false" />
+
+    <!-- Loud looping sound + vibration + wake lock while the alarm rings. -->
+    <service
+      android:name="expo.modules.nativealarm.AlarmForegroundService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+
+    <!-- Full-screen-intent target: shows over the lockscreen, turns the
+         screen on, then forwards into the RN app at the /verify route. -->
+    <activity
+      android:name="expo.modules.nativealarm.AlarmRingActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleTop"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+  </application>
+</manifest>
