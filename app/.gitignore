@@ -31,6 +31,7 @@ yarn-error.*
 
 # local env files
 .env*.local
+.env
 
 # Secrets — never commit
 mint-authority.json
@@ -38,6 +39,10 @@ mint-authority.json
 # Native build artifacts
 /android
 /ios
+/.gradle
+# Local Expo module native build outputs (e.g. modules/native-alarm/android/build)
+modules/**/android/build/
+modules/**/android/.cxx/
 
 # Big model file — fetched via scripts/download-model.sh
 assets/efficientnet_lite0.tflite

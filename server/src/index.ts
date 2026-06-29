@@ -37,7 +37,7 @@ const verificationKeypair = loadVerificationKeypair();
  *     can ride along under our signature),
  *   - our key is actually a required signer (otherwise there is nothing to do
  *     and the tx is not a claim_reward), and
- *   - the fee payer is the user we are about to verify the photo for.
+ *   - the fee payer is the user we are about to verify the challenge for.
  */
 function assertSafeToCoSign(tx: Transaction, expectedUser: PublicKey): void {
   if (tx.instructions.length === 0) {
@@ -78,17 +78,18 @@ app.get("/health", (_req, res) => {
 
 /**
  * POST /attest
- * Body: { transaction: base64, user: base58, challengeId: string, photo: base64 }
+ * Body: { transaction: base64, user: base58, challengeId: string, mathAttestation }
  * Returns: { transaction: base64 }  — the same tx with our signature added.
  */
 app.post("/attest", async (req, res) => {
   try {
-    const { transaction, user, challengeId, photo } = req.body ?? {};
+    const { transaction, user, challengeId, mathAttestation } = req.body ?? {};
     if (
       typeof transaction !== "string" ||
       typeof user !== "string" ||
       typeof challengeId !== "string" ||
-      typeof photo !== "string"
+      typeof mathAttestation !== "object" ||
+      mathAttestation === null
     ) {
       return res.status(400).json({ error: "missing or malformed fields" });
     }
@@ -99,10 +100,10 @@ app.post("/attest", async (req, res) => {
     // 1. Refuse to sign anything that isn't a clean claim_reward for this user.
     assertSafeToCoSign(tx, expectedUser);
 
-    // 2. Independently verify the wake-challenge photo. This is the gate the
-    //    on-chain program is trusting — if it cannot be confirmed we do NOT
+    // 2. Independently re-solve the submitted math challenge. This is the gate
+    //    the on-chain program is trusting — if it cannot be confirmed we do NOT
     //    sign, and the user cannot claim.
-    const ok = await verifyChallenge(photo, challengeId);
+    const ok = verifyChallenge(mathAttestation, challengeId);
     if (!ok) {
       return res.status(403).json({ error: "wake challenge not verified" });
     }

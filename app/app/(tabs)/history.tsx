@@ -8,15 +8,16 @@ import {
 import { useFocusEffect } from "expo-router";
 import { LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { loadHistory, WakeRecord } from "../../lib/storage";
+import { COLOR as THEME } from "../../lib/theme";
 
 const COLOR = {
-  bg: "#0a0a0a",
-  surface: "#161616",
-  border: "#2a2a2a",
-  muted: "#888888",
-  text: "#f0f0f0",
-  textSoft: "#b8b8b8",
-  highlight: "#ffffff",
+  bg: THEME.bg,
+  surface: THEME.surface,
+  border: THEME.border,
+  muted: THEME.muted,
+  text: THEME.text,
+  textSoft: THEME.textSoft,
+  highlight: THEME.text,
 } as const;
 
 /**

@@ -21,14 +21,12 @@
         "backgroundColor": "#0a0a0a"
       },
       "permissions": [
-        "android.permission.CAMERA",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.USE_EXACT_ALARM",
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.VIBRATE",
         "android.permission.WAKE_LOCK",
-        "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
@@ -38,13 +36,6 @@
       "expo-router",
       "expo-audio",
       "expo-secure-store",
-      "react-native-fast-tflite",
-      [
-        "expo-camera",
-        {
-          "cameraPermission": "Wakeup needs the camera so you can prove you're awake by photographing the object."
-        }
-      ],
       [
         "expo-notifications",
         {
@@ -52,7 +43,9 @@
           "color": "#ffffff"
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "expo-web-browser",
+      "expo-build-properties"
     ],
     "extra": {
       "router": {},

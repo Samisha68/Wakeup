@@ -1,5 +1,6 @@
 import { Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
+import type { MathAttestation } from "./math";
 
 /**
  * Base URL of the attestation backend (see `server/`). On a physical device
@@ -12,17 +13,18 @@ const ATTEST_BASE_URL =
 
 /**
  * Sends the wallet-signed `claim_reward` transaction to the attestation
- * backend, which verifies the wake-challenge photo and — only if genuine —
- * adds the `verification_authority` signature the program (audit fix C-1)
- * requires. Returns the fully-signed transaction, ready to broadcast.
+ * backend, which independently re-solves the submitted math challenge and —
+ * only if every answer checks out — adds the `verification_authority`
+ * signature the program (audit fix C-1) requires. Returns the fully-signed
+ * transaction, ready to broadcast.
  *
- * Throws if the backend declines (photo not verified, malformed tx, offline).
+ * Throws if the backend declines (math not verified, malformed tx, offline).
  */
 export async function coSignClaim(params: {
   userSignedTx: Transaction;
   user: string;
   challengeId: string;
-  photoBase64: string;
+  mathAttestation: MathAttestation;
 }): Promise<Transaction> {
   // Serialize WITHOUT requiring all signatures — the verification authority's
   // slot is still empty at this point; the backend fills it.
@@ -38,7 +40,7 @@ export async function coSignClaim(params: {
       transaction: Buffer.from(partial).toString("base64"),
       user: params.user,
       challengeId: params.challengeId,
-      photo: params.photoBase64,
+      mathAttestation: params.mathAttestation,
     }),
   });
 

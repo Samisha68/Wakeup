@@ -1,14 +1,6 @@
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-
-// Mono palette — same tokens as elsewhere in the app.
-const COLOR = {
-  bg: "#0a0a0a",
-  surface: "#161616",
-  border: "#1f1f1f",
-  muted: "#888888",
-  text: "#f0f0f0",
-} as const;
+import { COLOR } from "../../lib/theme";
 
 /**
  * Bottom tab navigator — 3 tabs: Alarm (default), Account, History.
@@ -18,7 +10,7 @@ const COLOR = {
  *
  * Ionicons are used for tab icons — they ship with Expo so no extra install.
  * All icons in their `-outline` variants so they read clearly at small sizes
- * on a dark bar, and switch to filled when the tab is active.
+ * on a light bar, and switch to filled when the tab is active.
  */
 export default function TabsLayout() {
   return (

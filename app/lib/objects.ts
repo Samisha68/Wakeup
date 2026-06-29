@@ -1,18 +1,24 @@
-// Curated pool of household objects the alarm will challenge you with.
-// Each entry maps to one or more ImageNet class indices (1000 classes, 0-indexed)
-// that EfficientNet-Lite0 outputs. Match on ANY of the indices.
+// NOTE: the wake mechanic is now a MATH challenge — objects are no longer
+// photographed or classified. This pool survives only as an opaque tag: at
+// deposit time `pickChallenge().id` is hashed (sha256) into the on-chain
+// `challenge_hash`, which the program stores but never re-checks. The
+// `classIndices` below are now vestigial. A later cleanup PR may replace this
+// with a constant "math" id; kept for now to avoid touching the deposit path.
 //
-// All indices below were verified on 2026-05-16 against the canonical
-// PyTorch ImageNet-1k label list (imagenet_classes.txt):
-//   504 coffee mug   545 electric fan   589 hand blower   651 microwave
-//   760 refrigerator 761 remote control 859 toaster       861 toilet seat
-//   897 washer       898 water bottle
+// (Historic) Each entry maps to one or more ImageNet class indices that the
+// retired EfficientNet-Lite0 classifier output.
 //
-// NOTE on "slipper": ImageNet has NO generic "slipper" class. A house
-// slipper gets classified as one of the footwear cluster depending on its
-// shape — clog (502), Loafer (630), running shoe (770), sandal (774). We
-// match against all four. (Index 986 "yellow lady's slipper" is an orchid
-// flower, NOT footwear — deliberately excluded.)
+// Indices (canonical PyTorch ImageNet-1k label list, imagenet_classes.txt):
+//   504 coffee mug      898 water bottle    760 refrigerator
+//   545 electric fan    861 toilet seat     620 laptop / 681 notebook
+//   418 ballpoint / 563 fountain pen        894 wardrobe / 493 chiffonier
+//   slipper -> footwear cluster: 502 clog, 630 Loafer, 770 running shoe,
+//   774 sandal (ImageNet has no generic "slipper" class)
+//
+// NOT INCLUDED: "fork" and "spoon" were requested, but ImageNet-1k has no
+// "fork" class at all, and only "wooden spoon" for spoon. Including them would
+// create challenges the model cannot verify, soft-locking the alarm. Cutlery
+// would need a different (object-detection) model.
 
 export type Challenge = {
   id: string;
@@ -21,17 +27,15 @@ export type Challenge = {
 };
 
 export const CHALLENGES: Challenge[] = [
-  { id: "slipper",        label: "slipper",          classIndices: [502, 630, 770, 774] },
-  { id: "fridge",         label: "refrigerator",     classIndices: [760] },
-  { id: "washer",         label: "washing machine",  classIndices: [897] },
-  { id: "fan",            label: "electric fan",     classIndices: [545] },
-  { id: "microwave",      label: "microwave",        classIndices: [651] },
-  { id: "toilet",         label: "toilet seat",      classIndices: [861] },
-  { id: "remote",         label: "TV remote",        classIndices: [761] },
-  { id: "mug",            label: "coffee mug",       classIndices: [504] },
-  { id: "bottle",         label: "water bottle",     classIndices: [898] },
-  { id: "toaster",        label: "toaster",          classIndices: [859] },
-  { id: "hairdryer",      label: "hair dryer",       classIndices: [589] },
+  { id: "mug",      label: "coffee mug",     classIndices: [504] },
+  { id: "bottle",   label: "water bottle",   classIndices: [898] },
+  { id: "pen",      label: "pen",            classIndices: [418, 563] },
+  { id: "fridge",   label: "refrigerator",   classIndices: [760] },
+  { id: "fan",      label: "electric fan",   classIndices: [545] },
+  { id: "toilet",   label: "toilet seat",    classIndices: [861] },
+  { id: "slipper",  label: "slipper",        classIndices: [502, 630, 770, 774] },
+  { id: "laptop",   label: "laptop",         classIndices: [620, 681] },
+  { id: "wardrobe", label: "wardrobe",       classIndices: [894, 493] },
 ];
 
 export function pickChallenge(seed?: number): Challenge {
