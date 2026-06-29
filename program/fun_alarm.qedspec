@@ -1,0 +1,302 @@
+// Formal specification of the Wakeup / fun_alarm Anchor program.
+//
+// Brownfield spec authored from programs/program/src/lib.rs. Additive — it does
+// not change program logic. State is an abstract scalar model of the safety-
+// relevant fields across Config / AlarmEscrow / UserStats / PrizePool / Epoch /
+// UserEpochClaim. SPL-token mint, lamport movement on account close, and the
+// Clock are trusted (axioms); `now` is modeled as a handler parameter standing
+// in for `Clock::get()`.
+
+spec FunAlarm
+
+program_id "71VhcKWCz2jVoso9iCqFz4QA8HzurH7YhFx9dmtc45qp"
+
+// ─── Constants (mirror src/lib.rs) ──────────────────────────────────────────
+const MIN_WAGER_LAMPORTS        = 10_000_000
+const MAX_ALARM_DISTANCE        = 86_400
+const FIVE_MINS                 = 300
+const DEPOSIT_FEE_LAMPORTS      = 40_000
+const CANCEL_PENALTY_NUMERATOR  = 10
+const CANCEL_PENALTY_DENOMINATOR = 100
+const WAKE_PER_WAKE             = 100
+const MIN_EPOCH_SECONDS         = 5
+const MAX_EPOCH_SECONDS         = 2_592_000
+const MIN_CLAIM_WINDOW_SECONDS  = 5
+const MAX_CLAIM_WINDOW_SECONDS  = 31_536_000
+
+// ─── Abstract state ─────────────────────────────────────────────────────────
+// Booleans are modeled as U8 (0/1) so they take part in arithmetic reasoning.
+state {
+  // Config
+  config_authority           : Pubkey
+  config_verification_pubkey : Pubkey
+  // AlarmEscrow
+  escrow_user                : Pubkey
+  escrow_wager_lamports      : U64
+  escrow_alarm_time          : I64
+  escrow_expiry              : I64
+  escrow_claimed             : U8
+  // PrizePool
+  pool_total_collected       : U64
+  next_epoch_to_close        : U32
+  // UserStats
+  streak                     : U32
+  total_wakes                : U32
+  total_wagered              : U64
+  // Epoch
+  epoch_total_wake_earned    : U64
+  epoch_pool_lamports        : U64
+  epoch_amount_distributed   : U64
+  epoch_closed               : U8
+  // UserEpochClaim
+  user_epoch_user            : Pubkey
+  user_epoch_wake_earned     : U64
+  user_epoch_claimed         : U8
+}
+
+// ─── Errors (from #[error_code] AlarmError) ─────────────────────────────────
+type Error
+  | AlarmInPast
+  | AlarmTooFar
+  | WagerTooSmall
+  | AlreadyClaimed
+  | WindowExpired
+  | WindowNotExpired
+  | AlarmAlreadyFired
+  | WrongUser
+  | Unauthorized
+  | InsufficientFunds
+  | WrongEpoch
+  | EpochOutOfOrder
+  | EpochAlreadyClosed
+  | EpochStillOpen
+  | EpochNotClosed
+  | ClaimWindowExpired
+  | ClaimWindowStillOpen
+  | NothingToClaim
+  | Overflow
+  | InvalidEpochLength
+  | InvalidClaimWindow
+  | AlarmNotFired
+  // Referenced by codegen for checked-arithmetic effects (`+=` / `-=`).
+  | MathOverflow
+
+// ─── Handlers ───────────────────────────────────────────────────────────────
+
+/// One-time setup. `init` on Config means it can never run twice.
+/// Restricted to the program's upgrade authority (program_data constraint).
+handler initialize (verification_pubkey : Pubkey) (epoch_seconds : U32) (claim_window_seconds : U32) {
+  // Access control is the program_data upgrade-authority constraint (H-1), which
+  // lives outside the abstract state model — treated as a trusted structural gate.
+  permissionless
+  // WAKE mint init is a trusted SPL CPI (axiom); token accounts omitted.
+  accounts {
+    config         : writable, pda ["config"]
+    prize_pool     : writable, pda ["prize_pool"]
+    payer          : signer, writable
+    program_data   : readonly
+    system_program : program
+  }
+  requires epoch_seconds >= MIN_EPOCH_SECONDS else InvalidEpochLength
+  requires epoch_seconds <= MAX_EPOCH_SECONDS else InvalidEpochLength
+  requires claim_window_seconds >= MIN_CLAIM_WINDOW_SECONDS else InvalidClaimWindow
+  requires claim_window_seconds <= MAX_CLAIM_WINDOW_SECONDS else InvalidClaimWindow
+  effect {
+    config_authority           := payer
+    config_verification_pubkey := verification_pubkey
+    pool_total_collected       := 0
+    next_epoch_to_close        := 0
+  }
+}
+
+/// User locks SOL in a personal escrow PDA, plus a flat service fee to the pool.
+handler deposit_wager (now : I64) (alarm_time : I64) (challenge_hash : Pubkey) (wager_lamports : U64) (window_seconds : I64) {
+  // Permissionless: any signer opens THEIR OWN escrow — the PDA is seeded by
+  // user.key(), so a caller can only ever create/fund their own escrow.
+  permissionless
+  accounts {
+    alarm_escrow   : writable, pda ["alarm", user]
+    user_stats     : writable, pda ["user", user]
+    prize_pool     : writable, pda ["prize_pool"]
+    user           : signer, writable
+    system_program : program
+  }
+  requires wager_lamports >= MIN_WAGER_LAMPORTS else WagerTooSmall
+  requires alarm_time > now else AlarmInPast
+  requires alarm_time <= now + MAX_ALARM_DISTANCE else AlarmTooFar
+  effect {
+    escrow_user           := user
+    escrow_wager_lamports := wager_lamports
+    escrow_alarm_time     := alarm_time
+    escrow_expiry         := alarm_time + FIVE_MINS
+    escrow_claimed        := 0
+    pool_total_collected  += DEPOSIT_FEE_LAMPORTS
+    total_wagered         +=! wager_lamports
+  }
+}
+
+/// Cancel BEFORE the alarm fires. 90% (+rent) refunded by `close = user`;
+/// 10% penalty forfeited to the prize pool.
+handler cancel_alarm (now : I64) {
+  // Access control: Anchor `has_one = user` on the escrow PDA — the signer must
+  // equal escrow.user. Enforced structurally by Anchor (trusted), so modeled
+  // permissionless here; the escrow PDA seeds already bind it to one user.
+  permissionless
+  accounts {
+    alarm_escrow   : writable, pda ["alarm", user]
+    prize_pool     : writable, pda ["prize_pool"]
+    user           : signer, writable
+    system_program : program
+  }
+  requires escrow_claimed == 0 else AlreadyClaimed
+  requires now < escrow_alarm_time else AlarmAlreadyFired
+  let penalty = escrow_wager_lamports * CANCEL_PENALTY_NUMERATOR / CANCEL_PENALTY_DENOMINATOR
+  effect {
+    pool_total_collected +=! penalty
+  }
+}
+
+/// Completed wake challenge. Mints a flat WAKE reward (SPL CPI, trusted) and
+/// records per-epoch accounting. Requires the backend `verification_authority`
+/// to co-sign (C-1) — pinned to config.verification_pubkey.
+handler claim_reward (now : I64) (epoch_id : U32) {
+  // Access control: `has_one = user` (signer is escrow owner) is enforced by
+  // Anchor (trusted). The headline check modeled here is C-1: the
+  // `verification_authority` co-signer pinned to config.verification_pubkey.
+  // WAKE mint_to is a trusted SPL CPI (axiom), so token accounts are omitted.
+  permissionless
+  accounts {
+    config                  : readonly, pda ["config"]
+    alarm_escrow            : writable, pda ["alarm", user]
+    user_stats              : writable, pda ["user", user]
+    epoch                   : writable, pda ["epoch", epoch_id]
+    user_epoch_claim        : writable
+    user                    : signer, writable
+    verification_authority  : signer
+    system_program          : program
+  }
+  requires escrow_claimed == 0 else AlreadyClaimed
+  requires now >= escrow_alarm_time else AlarmNotFired
+  requires now <= escrow_expiry else WindowExpired
+  effect {
+    escrow_claimed          := 1
+    user_epoch_user         := escrow_user
+    epoch_total_wake_earned +=! WAKE_PER_WAKE
+    user_epoch_wake_earned  +=! WAKE_PER_WAKE
+    streak                  +=! 1
+    total_wakes             +=! 1
+  }
+}
+
+/// Crankable by anyone once the window has expired. Wager + escrow rent flow to
+/// the prize pool; the cranker receives a bounty from the pool.
+handler expire_alarm (now : I64) {
+  permissionless
+  accounts {
+    alarm_escrow   : writable, pda ["alarm", escrow_user]
+    user_stats     : writable, pda ["user", escrow_user]
+    prize_pool     : writable, pda ["prize_pool"]
+    crank          : signer, writable
+    system_program : program
+  }
+  requires escrow_claimed == 0 else AlreadyClaimed
+  requires now > escrow_expiry else WindowNotExpired
+  effect {
+    streak               := 0
+    pool_total_collected +=! escrow_wager_lamports
+  }
+}
+
+/// Closes an epoch in strict sequence and snapshots the pool for distribution.
+handler close_epoch (now : I64) (epoch_id : U32) {
+  permissionless
+  accounts {
+    config            : readonly, pda ["config"]
+    epoch             : writable, pda ["epoch", epoch_id]
+    distribution_pool : writable, pda ["distribution", epoch_id]
+    prize_pool        : writable, pda ["prize_pool"]
+    cranker           : signer, writable
+    system_program    : program
+  }
+  requires epoch_id == next_epoch_to_close else EpochOutOfOrder
+  requires epoch_closed == 0 else EpochAlreadyClosed
+  effect {
+    epoch_closed        := 1
+    next_epoch_to_close += 1
+  }
+}
+
+/// User claims their proportional share for a closed epoch.
+/// share = floor(user_wake * pool_lamports / total_wake).
+handler claim_distribution (now : I64) (epoch_id : U32) {
+  // Access control: `constraint user_epoch_claim.user == user` enforced by
+  // Anchor (trusted); the PDA seeds bind the claim record to one user.
+  permissionless
+  accounts {
+    epoch             : writable, pda ["epoch", epoch_id]
+    distribution_pool : writable, pda ["distribution", epoch_id]
+    user_epoch_claim  : writable, pda ["user_epoch", user, epoch_id]
+    user              : signer, writable
+    system_program    : program
+  }
+  requires epoch_closed == 1 else EpochNotClosed
+  requires user_epoch_claimed == 0 else AlreadyClaimed
+  requires user_epoch_wake_earned > 0 else NothingToClaim
+  requires epoch_total_wake_earned > 0 else NothingToClaim
+  requires epoch_pool_lamports > 0 else NothingToClaim
+  let share = mul_div_floor(user_epoch_wake_earned, epoch_pool_lamports, epoch_total_wake_earned)
+  requires share > 0 else NothingToClaim
+  effect {
+    user_epoch_claimed       := 1
+    epoch_amount_distributed +=! share
+  }
+}
+
+/// After the claim window, leftover distribution funds roll back to the pool.
+handler sweep_epoch (epoch_id : U32) {
+  permissionless
+  accounts {
+    epoch             : readonly, pda ["epoch", epoch_id]
+    distribution_pool : writable, pda ["distribution", epoch_id]
+    prize_pool        : writable, pda ["prize_pool"]
+    cranker           : signer, writable
+    system_program    : program
+  }
+  requires epoch_closed == 1 else EpochNotClosed
+}
+
+// ─── Properties & invariants ────────────────────────────────────────────────
+
+/// A user's current streak never exceeds their lifetime wake count. Each
+/// claim_reward increments both; expire_alarm resets streak to 0; no other
+/// handler touches them — so the relation is preserved everywhere.
+property streak_le_wakes :
+  state.streak <= state.total_wakes
+  preserved_by all
+
+/// A user's per-epoch WAKE never exceeds the epoch's total WAKE — each
+/// claim_reward bumps both by the same flat amount.
+property user_wake_le_epoch_wake :
+  state.user_epoch_wake_earned <= state.epoch_total_wake_earned
+  preserved_by [claim_reward, claim_distribution]
+
+// Structural guarantees (enforced by guards / signers / Anchor close, not by a
+// single-state arithmetic invariant — documented here so codegen does not emit
+// vacuous `True := trivial` theorems). Each is gated by the handler
+// `requires` / `auth` / `signer` clauses, which DO generate real harnesses:
+//   one_shot_payout      cancel/claim/expire each `require escrow_claimed == 0`;
+//                        claim sets it to 1 and Anchor `close`s the escrow, so a
+//                        deposit pays out at most once.
+//   claim_attestation    (C-1) claim_reward lists `verification_authority : signer`
+//                        pinned to config.verification_pubkey; the user alone
+//                        cannot mint WAKE.
+//   epochs_sequential    (M-1) close_epoch `requires epoch_id == next_epoch_to_close`
+//                        and advances it by one.
+//   lamport_conservation every debit has a matching credit across
+//                        escrow/pool/user/distribution; SPL and runtime trusted.
+
+// ─── Reachability ───────────────────────────────────────────────────────────
+cover happy_wake   [initialize, deposit_wager, claim_reward]
+cover missed_alarm [initialize, deposit_wager, expire_alarm]
+cover cancel_path  [initialize, deposit_wager, cancel_alarm]
+cover distribution [initialize, deposit_wager, claim_reward, close_epoch, claim_distribution, sweep_epoch]

@@ -70,7 +70,7 @@ export async function scheduleAlarm(
     identifier: id,
     content: {
       title: "Wakeup is ringing",
-      body: `Photograph a ${challenge.label} to stop the alarm.`,
+      body: "Solve a few math problems to stop the alarm.",
       data: { alarmId: id, challengeId: challenge.id },
       sound: "default",
       priority: Notifications.AndroidNotificationPriority.MAX,
@@ -92,7 +92,7 @@ export async function scheduleAlarm(
   scheduleNativeAlarm(
     id,
     triggerAt.getTime(),
-    `Photograph a ${challenge.label} to stop the alarm.`
+    "Solve a few math problems to stop the alarm."
   );
 
   const alarm: ScheduledAlarm = {

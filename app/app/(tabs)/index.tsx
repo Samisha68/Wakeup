@@ -14,18 +14,15 @@ import { router, useFocusEffect } from "expo-router";
 import { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import Slider from "@react-native-community/slider";
 import { useAudioPlayer } from "expo-audio";
-import { transact } from "@solana-mobile/mobile-wallet-adapter-protocol-web3js";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { ensurePermissions, scheduleAlarm, cancelExistingAlarm } from "../../lib/alarm";
 import {
   loadAlarm,
   saveAlarm,
-  loadAuth,
   loadSettings,
   recordMissedAlarm,
   setChosenSoundId,
   setStakeUsd,
-  CachedAuth,
   ScheduledAlarm,
   MIN_STAKE_USD,
   MAX_STAKE_USD,
@@ -40,17 +37,25 @@ import {
 } from "../../lib/anchor";
 import { pickChallenge } from "../../lib/objects";
 import { connection } from "../../lib/rpc";
-import { reauthorizeSession } from "../../lib/walletSession";
+import { useSolanaSigner } from "../../lib/privyAuth";
 import { fetchStakeQuote, type StakeQuote } from "../../lib/pricing";
 
+import { COLOR as THEME } from "../../lib/theme";
+
+// Screen-local alias of the shared light palette. `highlight` maps to the
+// primary near-black so emphasis reads on a white background.
 const COLOR = {
-  bg: "#0a0a0a",
-  surface: "#161616",
-  border: "#2a2a2a",
-  muted: "#888888",
-  text: "#f0f0f0",
-  textSoft: "#b8b8b8",
-  highlight: "#ffffff",
+  bg: THEME.bg,
+  surface: THEME.surface,
+  surfaceAlt: THEME.surfaceAlt,
+  border: THEME.border,
+  muted: THEME.muted,
+  text: THEME.text,
+  textSoft: THEME.textSoft,
+  highlight: THEME.text,
+  primary: THEME.primary,
+  inverse: THEME.inverse,
+  danger: THEME.danger,
 } as const;
 
 const CLAIM_WINDOW_MS = 5 * 60 * 1000;
@@ -67,7 +72,7 @@ function formatAlarmTime(date: Date): string {
  * that an auth exists and bounces the user there if not.
  */
 export default function AlarmTab() {
-  const [auth, setAuth] = useState<CachedAuth | null>(null);
+  const { address, signTransaction } = useSolanaSigner();
   const [alarm, setAlarm] = useState<ScheduledAlarm | null>(null);
   const [busy, setBusy] = useState(false);
   const [soundId, setSoundId] = useState<string | null>(null);
@@ -93,12 +98,10 @@ export default function AlarmTab() {
   const PREVIEW_MS = 2_500;
 
   const refresh = useCallback(async () => {
-    const [a, al, settings] = await Promise.all([
-      loadAuth(),
+    const [al, settings] = await Promise.all([
       loadAlarm(),
       loadSettings(),
     ]);
-    setAuth(a);
 
     // Reconcile the LOCAL alarm record with the ON-CHAIN escrow.
     // The phone's notification record and the on-chain alarm can drift apart:
@@ -107,21 +110,19 @@ export default function AlarmTab() {
     // record hides the stake button and blocks the user. If there's no escrow
     // on-chain, the local alarm is stale → clear it.
     let reconciledAlarm = al;
-    if (al && a) {
+    if (al && address) {
       try {
-        const [escrowPda] = alarmEscrowPDA(new PublicKey(a.publicKey));
+        const [escrowPda] = alarmEscrowPDA(new PublicKey(address));
         const escrowInfo = await connection.getAccountInfo(escrowPda);
         if (!escrowInfo) {
-          console.log("[refresh] stale local alarm — no on-chain escrow, clearing");
           if (Date.now() >= al.triggerAt + CLAIM_WINDOW_MS) {
             await recordMissedAlarm(al);
           }
           await saveAlarm(null);
           reconciledAlarm = null;
         }
-      } catch (e: any) {
+      } catch {
         // Network hiccup — keep the local record, retry next refresh.
-        console.log("[refresh] escrow reconcile skipped:", e?.message);
       }
     }
     setAlarm(reconciledAlarm);
@@ -129,7 +130,7 @@ export default function AlarmTab() {
     const available = availableSounds();
     setSoundId(settings.chosenSoundId ?? available[0]?.id ?? null);
     setStakeUsdState(settings.stakeUsd);
-  }, []);
+  }, [address]);
 
   const refreshQuote = useCallback(async (amount: number) => {
     try {
@@ -247,92 +248,48 @@ export default function AlarmTab() {
   };
 
   const scheduleAndSet = async (when: Date) => {
-    console.log("[stake] scheduleAndSet: tapped");
-
-    // Source of truth is AsyncStorage, NOT the `auth` component state — that
-    // state can be wiped by a hot-reload / Fast Refresh without useFocusEffect
-    // re-firing, which would falsely abort with "no wallet".
-    const cachedAuth = await loadAuth();
-    if (!cachedAuth) {
-      console.log("[stake] ABORT: no wallet connected (storage empty)");
+    if (!address) {
       Alert.alert(
         "Account setup needed",
-        "Link your Solana account from the Account tab before setting a paid alarm."
+        "Sign in from the Account tab before setting a paid alarm."
       );
       return;
     }
-    console.log("[stake] cachedAuth ok, publicKey =", cachedAuth.publicKey);
 
     const stakeQuote = quote ?? (await refreshQuote(stakeUsd));
     if (!stakeQuote) {
-      console.log("[stake] ABORT: no stake quote (price fetch failed)");
       Alert.alert(
         "Price unavailable",
         "Couldn't fetch the current SOL price. Try again."
       );
       return;
     }
-    console.log("[stake] quote ok, stakeLamports =", stakeQuote.stakeLamports);
 
     const ok = await ensurePermissions();
     if (!ok) {
-      console.log("[stake] ABORT: notification permission denied");
       Alert.alert("Notifications disabled", "Enable notifications in system settings.");
       return;
     }
-    console.log("[stake] permissions ok");
 
     const challenge = pickChallenge();
     setBusy(true);
     try {
       const wagerLamports = stakeQuote.stakeLamports;
-      console.log("[stake] building deposit tx…");
       const tx = await buildDepositWagerTx(
-        new PublicKey(cachedAuth.publicKey),
+        new PublicKey(address),
         when,
         challenge.id,
         wagerLamports
       );
-      console.log(
-        "[stake] tx built — feePayer:",
-        tx.feePayer?.toBase58(),
-        "blockhash:",
-        tx.recentBlockhash,
-        "instructions:",
-        tx.instructions.length
-      );
 
-      // Sign-only via wallet; broadcast via our explicit devnet RPC.
-      console.log("[stake] entering transact()…");
-      const signedTxs = await transact(async (wallet) => {
-        console.log("[stake] inside transact — reauthorizing…");
-        const reauth = await reauthorizeSession(wallet, cachedAuth);
-        console.log(
-          "[stake] reauthorized — accounts:",
-          reauth.accounts?.length
-        );
-        console.log("[stake] calling wallet.signTransactions…");
-        const result = await wallet.signTransactions({ transactions: [tx] });
-        console.log("[stake] signTransactions returned", result.length, "tx(s)");
-        return result;
-      });
-      console.log("[stake] transact() resolved, signedTxs:", signedTxs.length);
+      // Sign with the Privy embedded wallet; broadcast via our explicit devnet RPC.
+      const signedTx = await signTransaction(tx);
 
-      const signedTx = signedTxs[0];
-      if (!signedTx) {
-        throw new Error(
-          "Your wallet did not return a signed transaction. Check that it is set to Solana Devnet, then try again."
-        );
-      }
-
-      console.log("[stake] broadcasting to devnet RPC…");
       const depositTxSig = await connection.sendRawTransaction(
         signedTx.serialize(),
         { skipPreflight: false, preflightCommitment: "confirmed" }
       );
-      console.log("[stake] broadcast ok, sig:", depositTxSig);
       await connection.confirmTransaction(depositTxSig, "confirmed");
-      console.log("[stake] confirmed ✓");
 
       try {
         const nextAlarm = await scheduleAlarm(when, {
@@ -348,20 +305,6 @@ export default function AlarmTab() {
         );
       }
     } catch (e: any) {
-      console.log("[stake] ERROR name:", e?.name);
-      console.log("[stake] ERROR message:", e?.message);
-      // web3.js SendTransactionError keeps the program logs here.
-      if (e?.logs) {
-        console.log("[stake] ERROR program logs:");
-        for (const line of e.logs) console.log("  ", line);
-      }
-      if (typeof e?.getLogs === "function") {
-        try {
-          const logs = await e.getLogs(connection);
-          console.log("[stake] ERROR getLogs():");
-          for (const line of logs ?? []) console.log("  ", line);
-        } catch {}
-      }
       Alert.alert("Could not set alarm", String(e?.message ?? e));
     } finally {
       setBusy(false);
@@ -405,25 +348,15 @@ export default function AlarmTab() {
           text: "End & return 90%",
           style: "destructive",
           onPress: async () => {
-            const cachedAuth = await loadAuth();
-            if (!cachedAuth) {
-              Alert.alert("Account needed", "Reconnect your account to end this alarm.");
+            if (!address) {
+              Alert.alert("Account needed", "Sign in again to end this alarm.");
               return;
             }
             setBusy(true);
             try {
-              const tx = await buildCancelAlarmTx(
-                new PublicKey(cachedAuth.publicKey)
-              );
-              // Sign-only via wallet; broadcast over our devnet RPC.
-              const signedTxs = await transact(async (wallet) => {
-                await reauthorizeSession(wallet, cachedAuth);
-                return wallet.signTransactions({ transactions: [tx] });
-              });
-              const signedTx = signedTxs[0];
-              if (!signedTx) {
-                throw new Error("Wallet did not return a signed cancel transaction.");
-              }
+              const tx = await buildCancelAlarmTx(new PublicKey(address));
+              // Sign with the Privy embedded wallet; broadcast over our devnet RPC.
+              const signedTx = await signTransaction(tx);
               const sig = await connection.sendRawTransaction(
                 signedTx.serialize(),
                 { skipPreflight: false, preflightCommitment: "confirmed" }
@@ -489,7 +422,7 @@ export default function AlarmTab() {
     <ScrollView style={s.screen} contentContainerStyle={{ padding: 20, paddingTop: 56 }}>
       <Text style={s.kicker}>Tonight</Text>
       <Text style={s.h1}>Set an alarm</Text>
-      <Text style={s.sub}>No snooze. Photograph the object to stop it.</Text>
+      <Text style={s.sub}>No snooze. Solve a few math problems to stop it.</Text>
 
       {/* Alarm in progress — state follows the contract timing rules. */}
       {alarm ? (
@@ -534,9 +467,9 @@ export default function AlarmTab() {
               size={22}
               color={
                 alarmState === "ringing"
-                  ? COLOR.bg
+                  ? COLOR.inverse
                   : alarmState === "expired"
-                    ? COLOR.muted
+                    ? COLOR.danger
                     : COLOR.text
               }
             />
@@ -764,20 +697,21 @@ const s = StyleSheet.create({
     letterSpacing: -1,
   },
   activeAlarmCard: {
-    backgroundColor: "#111111",
+    backgroundColor: COLOR.surface,
     borderRadius: 18,
     padding: 18,
     marginTop: 18,
     borderWidth: 1,
     borderColor: COLOR.border,
   },
+  // Ringing — inverted dark card for a strong "wake up now" signal on a light app.
   activeAlarmCardRinging: {
-    backgroundColor: "#f0f0f0",
-    borderColor: COLOR.highlight,
+    backgroundColor: COLOR.primary,
+    borderColor: COLOR.primary,
   },
   activeAlarmCardExpired: {
-    backgroundColor: "#120b0b",
-    borderColor: "#4c1d1d",
+    backgroundColor: "#fdf2f2",
+    borderColor: "#f3c9c9",
   },
   alarmHeaderRow: {
     flexDirection: "row",
@@ -791,17 +725,17 @@ const s = StyleSheet.create({
     borderRadius: 999,
     paddingVertical: 7,
     paddingHorizontal: 11,
-    backgroundColor: "#202020",
+    backgroundColor: COLOR.surfaceAlt,
     borderWidth: 1,
     borderColor: COLOR.border,
   },
   statusPillRinging: {
-    backgroundColor: COLOR.bg,
-    borderColor: COLOR.bg,
+    backgroundColor: "rgba(255,255,255,0.15)",
+    borderColor: "rgba(255,255,255,0.15)",
   },
   statusPillExpired: {
-    backgroundColor: "#2a1010",
-    borderColor: "#6f1d1d",
+    backgroundColor: "#fbeaea",
+    borderColor: "#f0bcbc",
   },
   statusDot: {
     width: 7,
@@ -809,8 +743,8 @@ const s = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: COLOR.text,
   },
-  statusDotRinging: { backgroundColor: COLOR.highlight },
-  statusDotExpired: { backgroundColor: "#ff6b6b" },
+  statusDotRinging: { backgroundColor: COLOR.inverse },
+  statusDotExpired: { backgroundColor: COLOR.danger },
   statusText: {
     color: COLOR.text,
     fontSize: 12,
@@ -818,8 +752,8 @@ const s = StyleSheet.create({
     textTransform: "uppercase",
     letterSpacing: 0.8,
   },
-  statusTextRinging: { color: COLOR.highlight },
-  statusTextExpired: { color: "#ff8a8a" },
+  statusTextRinging: { color: COLOR.inverse },
+  statusTextExpired: { color: COLOR.danger },
   activeTime: {
     color: COLOR.highlight,
     fontSize: 54,
@@ -827,8 +761,8 @@ const s = StyleSheet.create({
     marginTop: 18,
     letterSpacing: 0,
   },
-  activeTimeRinging: { color: COLOR.bg },
-  activeTimeExpired: { color: "#ff8a8a" },
+  activeTimeRinging: { color: COLOR.inverse },
+  activeTimeExpired: { color: COLOR.danger },
   activeSub: {
     color: COLOR.muted,
     marginTop: 6,
@@ -836,20 +770,20 @@ const s = StyleSheet.create({
     lineHeight: 21,
   },
   ringingPanel: {
-    backgroundColor: COLOR.bg,
+    backgroundColor: "rgba(255,255,255,0.12)",
     borderRadius: 14,
     paddingVertical: 16,
     paddingHorizontal: 14,
     marginTop: 10,
   },
   ringingTitle: {
-    color: COLOR.highlight,
+    color: COLOR.inverse,
     fontSize: 20,
     fontWeight: "900",
     textAlign: "center",
   },
   ringingSub: {
-    color: COLOR.textSoft,
+    color: "rgba(255,255,255,0.75)",
     fontSize: 13,
     fontWeight: "700",
     textAlign: "center",
@@ -862,7 +796,7 @@ const s = StyleSheet.create({
   },
   alarmMetaCell: {
     flex: 1,
-    backgroundColor: "#0b0b0b",
+    backgroundColor: COLOR.surfaceAlt,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: COLOR.border,
@@ -903,7 +837,7 @@ const s = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: COLOR.border,
-    backgroundColor: "#0f0f0f",
+    backgroundColor: COLOR.surfaceAlt,
     overflow: "hidden",
   },
   dropdownHead: {
@@ -928,7 +862,7 @@ const s = StyleSheet.create({
   },
   dropdownOptionBordered: {
     borderTopWidth: 1,
-    borderTopColor: "#1a1a1a",
+    borderTopColor: COLOR.border,
   },
   dropdownOptionSelected: { backgroundColor: COLOR.surface },
 
@@ -955,27 +889,28 @@ const s = StyleSheet.create({
     marginTop: 12,
     alignItems: "center",
     borderRadius: 12,
-    borderColor: "#3a3a3a",
+    borderColor: COLOR.border,
     borderWidth: 1,
-    backgroundColor: "#242424",
+    backgroundColor: COLOR.surface,
   },
-  btnTrialText: { color: COLOR.highlight, fontWeight: "800", fontSize: 15 },
+  btnTrialText: { color: COLOR.text, fontWeight: "800", fontSize: 15 },
   btnDanger: {
     padding: 13,
     marginTop: 14,
     alignItems: "center",
     borderRadius: 10,
-    borderColor: "#6f1d1d",
+    borderColor: "#f0bcbc",
     borderWidth: 1,
-    backgroundColor: "#2a1010",
+    backgroundColor: "#fdf2f2",
   },
-  btnDangerText: { color: "#ff6b6b", fontWeight: "800" },
+  btnDangerText: { color: COLOR.danger, fontWeight: "800" },
+  // Urgent CTA lives inside the inverted (dark) ringing card → white fill, dark text.
   btnUrgent: {
     padding: 20,
     marginTop: 16,
     alignItems: "center",
     borderRadius: 14,
-    backgroundColor: COLOR.bg,
+    backgroundColor: COLOR.inverse,
   },
-  btnUrgentText: { color: COLOR.highlight, fontWeight: "900", fontSize: 18 },
+  btnUrgentText: { color: COLOR.primary, fontWeight: "900", fontSize: 18 },
 });

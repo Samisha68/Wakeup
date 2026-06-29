@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   Pressable,
@@ -9,10 +10,7 @@ import {
   View,
 } from "react-native";
 import { router, useFocusEffect } from "expo-router";
-import { transact } from "@solana-mobile/mobile-wallet-adapter-protocol-web3js";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { connectWallet, disconnectWallet } from "../../lib/wallet";
-import { loadAuth, CachedAuth } from "../../lib/storage";
 import { fetchSolBalance, fetchWakeBalance } from "../../lib/solana";
 import {
   buildClaimDistributionTx,
@@ -20,19 +18,27 @@ import {
   type ClaimableEpoch,
 } from "../../lib/anchor";
 import { connection } from "../../lib/rpc";
-import { reauthorizeSession } from "../../lib/walletSession";
+import { useAuth, useSolanaSigner } from "../../lib/privyAuth";
+import { SignInPanel } from "../../lib/SignInPanel";
+
+import { COLOR as THEME } from "../../lib/theme";
 
 const COLOR = {
-  bg: "#0a0a0a",
-  surface: "#161616",
-  border: "#2a2a2a",
-  muted: "#888888",
-  text: "#f0f0f0",
-  highlight: "#ffffff",
+  bg: THEME.bg,
+  surface: THEME.surface,
+  surfaceAlt: THEME.surfaceAlt,
+  border: THEME.border,
+  muted: THEME.muted,
+  text: THEME.text,
+  highlight: THEME.text,
+  primary: THEME.primary,
+  inverse: THEME.inverse,
 } as const;
 
 export default function WalletTab() {
-  const [auth, setAuth] = useState<CachedAuth | null>(null);
+  const { isReady, isAuthenticated, logout } = useAuth();
+  const { address, signTransaction } = useSolanaSigner();
+
   const [sol, setSol] = useState<number | null>(null);
   const [wake, setWake] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,10 +46,8 @@ export default function WalletTab() {
   const [claimingEpochId, setClaimingEpochId] = useState<number | null>(null);
 
   const refresh = useCallback(async () => {
-    const a = await loadAuth();
-    setAuth(a);
-    if (a) {
-      const pk = new PublicKey(a.publicKey);
+    if (address) {
+      const pk = new PublicKey(address);
       fetchSolBalance(pk).then(setSol).catch(() => setSol(null));
       fetchWakeBalance(pk).then(setWake).catch(() => setWake(null));
       findClaimableEpochs(pk).then(setClaimable).catch(() => setClaimable([]));
@@ -52,7 +56,7 @@ export default function WalletTab() {
       setWake(null);
       setClaimable([]);
     }
-  }, []);
+  }, [address]);
 
   useFocusEffect(
     useCallback(() => {
@@ -60,53 +64,31 @@ export default function WalletTab() {
     }, [refresh])
   );
 
-  const onConnect = async () => {
+  const onLogout = async () => {
+    setBusy(true);
     try {
-      setBusy(true);
-      const next = await connectWallet();
-      setAuth(next);
-      await refresh();
-    } catch (e: any) {
-      Alert.alert("Account connection failed", String(e?.message ?? e));
+      await logout();
+      setSol(null);
+      setWake(null);
+      setClaimable([]);
     } finally {
       setBusy(false);
     }
   };
 
-  const onDisconnect = async () => {
-    setBusy(true);
-    await disconnectWallet();
-    setAuth(null);
-    setSol(null);
-    setWake(null);
-    setClaimable([]);
-    setBusy(false);
-  };
-
   const onClaim = async (epochId: number) => {
-    if (!auth) {
-      Alert.alert("Account needed", "Reconnect your account to claim this reward.");
+    if (!address) {
+      Alert.alert("Account needed", "Sign in to claim this reward.");
       return;
     }
     setClaimingEpochId(epochId);
     try {
-      const cachedAuth = await loadAuth();
-      if (!cachedAuth) throw new Error("Wallet session expired — reconnect.");
-
-      const tx = await buildClaimDistributionTx(
-        new PublicKey(cachedAuth.publicKey),
-        epochId
-      );
-      const signedTxs = await transact(async (wallet) => {
-        await reauthorizeSession(wallet, cachedAuth);
-        return wallet.signTransactions({ transactions: [tx] });
+      const tx = await buildClaimDistributionTx(new PublicKey(address), epochId);
+      const signedTx = await signTransaction(tx);
+      const sig = await connection.sendRawTransaction(signedTx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
       });
-      const signedTx = signedTxs[0];
-      if (!signedTx) throw new Error("No signed transaction was returned. Please try again.");
-      const sig = await connection.sendRawTransaction(
-        signedTx.serialize(),
-        { skipPreflight: false, preflightCommitment: "confirmed" }
-      );
       await connection.confirmTransaction(sig, "confirmed");
       await refresh();
     } catch (e: any) {
@@ -116,55 +98,63 @@ export default function WalletTab() {
     }
   };
 
+  // ─── Render ────────────────────────────────────────────────────────────────
+
+  if (!isReady) {
+    return (
+      <View style={[st.screen, st.center]}>
+        <ActivityIndicator size="large" color={COLOR.text} />
+      </View>
+    );
+  }
+
   return (
     <ScrollView style={st.screen} contentContainerStyle={{ padding: 20, paddingTop: 56 }}>
       <Text style={st.kicker}>Your account</Text>
       <Text style={st.h1}>Account</Text>
 
-      {/* Wallet card */}
-      <View style={st.card}>
-        {auth ? (
-          <>
-            <Text style={st.label}>Connected</Text>
-            <Text style={st.mono} numberOfLines={1}>
-              {auth.publicKey}
-            </Text>
-            <View style={st.balanceRow}>
-              <View style={st.balanceCell}>
-                <Text style={st.balanceNum}>
-                  {sol == null ? "—" : sol.toFixed(3)}
-                </Text>
-                <Text style={st.balanceUnit}>SOL</Text>
-              </View>
-              <View style={st.balanceCell}>
-                <Text style={st.balanceNum}>
-                  {wake == null ? "—" : wake.toFixed(2)}
-                </Text>
-                <Text style={st.balanceUnit}>WAKE</Text>
-              </View>
-            </View>
-            <Pressable onPress={onDisconnect} disabled={busy} style={st.btnGhost}>
-              <Text style={st.btnGhostText}>Unlink account</Text>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Text style={st.label}>Not connected</Text>
-            <Text style={st.sub}>
-              Link a Solana account to set paid alarms and claim rewards.
-              For this preview build, use Devnet.
-            </Text>
-            <Pressable onPress={onConnect} disabled={busy} style={st.btnPrimary}>
-              <Text style={st.btnPrimaryText}>
-                {busy ? "Linking…" : "Link account"}
+      {isAuthenticated ? (
+        <View style={st.card}>
+          {address ? (
+            <>
+              <Text style={st.label}>Signed in</Text>
+              <Text style={st.mono} numberOfLines={1}>
+                {address}
               </Text>
-            </Pressable>
-          </>
-        )}
-      </View>
+              <View style={st.balanceRow}>
+                <View style={st.balanceCell}>
+                  <Text style={st.balanceNum}>{sol == null ? "—" : sol.toFixed(3)}</Text>
+                  <Text style={st.balanceUnit}>SOL</Text>
+                </View>
+                <View style={st.balanceCell}>
+                  <Text style={st.balanceNum}>{wake == null ? "—" : wake.toFixed(2)}</Text>
+                  <Text style={st.balanceUnit}>WAKE</Text>
+                </View>
+              </View>
+              <Pressable onPress={onLogout} disabled={busy} style={st.btnGhost}>
+                <Text style={st.btnGhostText}>Sign out</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={st.label}>Preparing your wallet…</Text>
+              <ActivityIndicator color={COLOR.text} style={{ marginTop: 16 }} />
+            </>
+          )}
+        </View>
+      ) : (
+        <View style={st.card}>
+          <Text style={st.label}>Sign in</Text>
+          <Text style={st.sub}>
+            Sign in to set paid alarms and claim rewards. We create a Solana
+            wallet for you automatically. For this preview build, use Devnet.
+          </Text>
+          <SignInPanel />
+        </View>
+      )}
 
       {/* Claimable distributions */}
-      {auth && claimable.length > 0 && (
+      {isAuthenticated && address && claimable.length > 0 && (
         <View style={st.claimCard}>
           <Text style={st.claimKicker}>Weekly distribution</Text>
           <Text style={st.claimTitle}>
@@ -190,9 +180,7 @@ export default function WalletTab() {
                   disabled={busy || isClaiming}
                   style={[st.btnClaim, (busy || isClaiming) && st.btnClaimDisabled]}
                 >
-                  <Text style={st.btnClaimText}>
-                    {isClaiming ? "Claiming…" : "Claim"}
-                  </Text>
+                  <Text style={st.btnClaimText}>{isClaiming ? "Claiming…" : "Claim"}</Text>
                 </Pressable>
               </View>
             );
@@ -201,15 +189,10 @@ export default function WalletTab() {
       )}
 
       {/* "How it works?" — always present, always reachable */}
-      <Pressable
-        onPress={() => router.push("/welcome")}
-        style={st.howCard}
-      >
+      <Pressable onPress={() => router.push("/welcome")} style={st.howCard}>
         <Text style={st.howKicker}>About</Text>
         <Text style={st.howTitle}>How it works</Text>
-        <Text style={st.howSub}>
-          Revisit the short walkthrough any time.
-        </Text>
+        <Text style={st.howSub}>Revisit the short walkthrough any time.</Text>
       </Pressable>
     </ScrollView>
   );
@@ -217,6 +200,7 @@ export default function WalletTab() {
 
 const st = StyleSheet.create({
   screen: { flex: 1, backgroundColor: COLOR.bg },
+  center: { justifyContent: "center", alignItems: "center" },
   kicker: {
     color: COLOR.muted,
     textTransform: "uppercase",
@@ -249,14 +233,21 @@ const st = StyleSheet.create({
     fontSize: 12,
     marginTop: 6,
   },
-  balanceRow: {
-    flexDirection: "row",
-    gap: 12,
-    marginTop: 16,
+  input: {
+    backgroundColor: COLOR.bg,
+    borderWidth: 1,
+    borderColor: COLOR.border,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 16,
+    color: COLOR.text,
+    marginTop: 14,
   },
+  balanceRow: { flexDirection: "row", gap: 12, marginTop: 16 },
   balanceCell: {
     flex: 1,
-    backgroundColor: "#0f0f0f",
+    backgroundColor: COLOR.surfaceAlt,
     borderRadius: 10,
     paddingVertical: 14,
     paddingHorizontal: 12,
@@ -273,13 +264,13 @@ const st = StyleSheet.create({
     letterSpacing: 1,
   },
   btnPrimary: {
-    backgroundColor: COLOR.text,
+    backgroundColor: COLOR.primary,
     padding: 14,
     borderRadius: 10,
-    marginTop: 16,
+    marginTop: 14,
     alignItems: "center",
   },
-  btnPrimaryText: { color: COLOR.bg, fontWeight: "700", fontSize: 16 },
+  btnPrimaryText: { color: COLOR.inverse, fontWeight: "700", fontSize: 16 },
   btnGhost: {
     padding: 12,
     marginTop: 14,
@@ -289,8 +280,22 @@ const st = StyleSheet.create({
     borderWidth: 1,
   },
   btnGhostText: { color: COLOR.muted, fontWeight: "600" },
+  btnLink: { padding: 10, marginTop: 6, alignItems: "center" },
+  btnLinkText: { color: COLOR.muted, fontWeight: "600", fontSize: 13 },
+  divider: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 18 },
+  dividerLine: { flex: 1, height: 1, backgroundColor: COLOR.border },
+  dividerText: { color: COLOR.muted, fontSize: 12 },
+  btnGoogle: {
+    padding: 14,
+    marginTop: 14,
+    alignItems: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLOR.border,
+    backgroundColor: COLOR.bg,
+  },
+  btnGoogleText: { color: COLOR.text, fontWeight: "700", fontSize: 15 },
 
-  // Claim card — visually distinct (white border).
   claimCard: {
     backgroundColor: COLOR.surface,
     borderRadius: 14,
@@ -319,15 +324,14 @@ const st = StyleSheet.create({
   claimAmount: { color: COLOR.highlight, fontSize: 22, fontWeight: "800" },
   claimMeta: { color: COLOR.muted, fontSize: 12, marginTop: 2 },
   btnClaim: {
-    backgroundColor: COLOR.text,
+    backgroundColor: COLOR.primary,
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 10,
   },
   btnClaimDisabled: { opacity: 0.5 },
-  btnClaimText: { color: COLOR.bg, fontWeight: "700" },
+  btnClaimText: { color: COLOR.inverse, fontWeight: "700" },
 
-  // "How it works" card — secondary surface, presses navigate.
   howCard: {
     backgroundColor: COLOR.surface,
     borderRadius: 14,

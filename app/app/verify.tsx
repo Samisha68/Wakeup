@@ -1,35 +1,49 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  BackHandler,
+  Pressable,
+  StyleSheet,
+  Text,
+  Vibration,
+  View,
+} from "react-native";
 import { useAudioPlayer } from "expo-audio";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { transact } from "@solana-mobile/mobile-wallet-adapter-protocol-web3js";
 import { PublicKey } from "@solana/web3.js";
-import { classifyPhoto, matchesChallenge } from "../lib/classifier";
 import {
   appendHistory,
   loadAlarm,
-  loadAuth,
   loadSettings,
   recordMissedAlarm,
   saveAlarm,
 } from "../lib/storage";
-import { CHALLENGES } from "../lib/objects";
 import { buildClaimRewardTx } from "../lib/anchor";
 import { fetchWakeBalance } from "../lib/solana";
 import { connection } from "../lib/rpc";
-import { reauthorizeSession } from "../lib/walletSession";
+import { useSolanaSigner } from "../lib/privyAuth";
 import { getSoundById } from "../lib/sounds";
 import { stopNativeRinging } from "../modules/native-alarm";
 import { coSignClaim } from "../lib/attest";
+import {
+  generateForPosition,
+  REQUIRED_STREAK,
+  type MathProblem,
+  type MathSolve,
+} from "../lib/math";
+import { COLOR, FONT, RADIUS, SHADOW, SPACE } from "../lib/theme";
 
 const CLAIM_WINDOW_MS = 5 * 60 * 1000;
+const MAX_INPUT = 4;
+
+type Phase = "idle" | "claiming" | "won" | "expired" | "claimFailed";
 
 export default function Verify() {
   const router = useRouter();
   const { alarmId } = useLocalSearchParams<{ alarmId?: string }>();
-  const [permission, requestPermission] = useCameraPermissions();
-  const cameraRef = useRef<CameraView | null>(null);
+  const { address, signTransaction } = useSolanaSigner();
 
   const [alarmSoundModule, setAlarmSoundModule] = useState<number | null>(null);
   const player = useAudioPlayer(alarmSoundModule);
@@ -38,12 +52,24 @@ export default function Verify() {
   const [alarmLoaded, setAlarmLoaded] = useState(false);
   const mountedAt = useRef(Date.now()).current;
   const firedAt = alarm?.triggerAt ?? mountedAt;
-  const [phase, setPhase] = useState<"idle" | "shooting" | "thinking" | "claiming" | "wrong" | "won" | "expired">("idle");
+
+  const [phase, setPhase] = useState<Phase>("idle");
   const [reward, setReward] = useState<{ wakeEarned: number; sig: string | null } | null>(null);
-  const challenge = useMemo(() => {
-    if (!alarm) return null;
-    return CHALLENGES.find((c) => c.id === alarm.challenge.id) ?? alarm.challenge;
-  }, [alarm]);
+
+  // Math challenge state — solve `REQUIRED_STREAK` in a row, difficulty
+  // escalating with the streak position. `solvesRef` mirrors the accepted
+  // solves so the async claim flow always reads the final list.
+  const [position, setPosition] = useState(0);
+  const [problem, setProblem] = useState<MathProblem>(() => generateForPosition(0));
+  const [input, setInput] = useState("");
+  const solvesRef = useRef<MathSolve[]>([]);
+
+  // Motion (RN Animated, no extra deps): a horizontal shake on a wrong answer,
+  // and a gentle scale-pop whenever a fresh problem appears.
+  const shake = useRef(new Animated.Value(0)).current;
+  const pop = useRef(new Animated.Value(1)).current;
+
+  const challengeId = alarm?.challenge?.id ?? "math";
 
   useEffect(() => {
     // The user has reached the challenge screen — silence the native
@@ -57,14 +83,22 @@ export default function Verify() {
       const preset = getSoundById(settings.chosenSoundId);
       setAlarmSoundModule(preset?.module ?? null);
     });
-    if (!permission?.granted) requestPermission();
   }, []);
+
+  // Trap the Android hardware back button so the alarm can't be dismissed
+  // without solving the challenge (or letting the window expire).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      return phase !== "won" && phase !== "expired"; // true = block back
+    });
+    return () => sub.remove();
+  }, [phase]);
 
   useEffect(() => {
     if (!alarmSoundModule) return;
 
     try {
-      player.loop = true;        // ring continuously until paused
+      player.loop = true; // ring continuously until paused
       player.volume = 1;
       player.play();
     } catch {}
@@ -72,7 +106,6 @@ export default function Verify() {
     // Hard stop after the 5-minute alarm window expires. This matches the
     // on-chain wager expiry: once the window is gone the user cannot claim,
     // so the alarm should also stop ringing instead of harassing them forever.
-    // Start the clock from `alarm.triggerAt` if known, otherwise from now.
     const FIVE_MIN_MS = 5 * 60 * 1000;
     const startMs = alarm?.triggerAt ?? Date.now();
     const remainingMs = Math.max(0, FIVE_MIN_MS - (Date.now() - startMs));
@@ -112,139 +145,104 @@ export default function Verify() {
     return () => clearTimeout(timer);
   }, [alarm, phase]);
 
-  if (!permission) return <View style={s.screen} />;
-  if (!permission.granted) {
-    return (
-      <View style={s.screen}>
-        <Text style={s.h1}>Camera permission needed</Text>
-        <Pressable onPress={requestPermission} style={s.btn}>
-          <Text style={s.btnText}>Grant</Text>
-        </Pressable>
-      </View>
-    );
-  }
+  // Scale-pop the expression each time the problem changes.
+  useEffect(() => {
+    pop.setValue(0.85);
+    Animated.spring(pop, { toValue: 1, friction: 5, useNativeDriver: true }).start();
+  }, [problem, pop]);
 
-  const onShoot = async () => {
-    if (!cameraRef.current || !challenge) return;
-    if (alarm && Date.now() > alarm.triggerAt + CLAIM_WINDOW_MS) {
-      await markExpired();
+  const triggerShake = () => {
+    shake.setValue(0);
+    Animated.sequence([
+      Animated.timing(shake, { toValue: 1, duration: 50, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -1, duration: 50, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 1, duration: 50, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0, duration: 50, useNativeDriver: true }),
+    ]).start();
+  };
+
+  // The whole win/claim sequence, run once the 3rd correct answer lands. This
+  // preserves the original claim flow exactly — only the verification input
+  // changed from a photo to the collected math solves.
+  const runClaim = async () => {
+    try { player.pause(); } catch {}
+    const elapsedMs = Date.now() - firedAt;
+
+    // Practice run — no paid alarm, no escrow on-chain, so there's nothing to
+    // claim. Just celebrate that the challenge was solved.
+    const isPractice = !alarm?.wagerLamports || !alarm?.depositTxSig;
+    if (isPractice) {
+      setReward({ wakeEarned: 0, sig: null });
+      setPhase("won");
+      if (alarm) {
+        await appendHistory({
+          id: `practice:${alarm.id}`,
+          firedAt,
+          solvedAt: Date.now(),
+          elapsedMs,
+          challengeId,
+          earnedCredits: 0,
+          wagerLamports: 0,
+          depositTxSig: null,
+          claimTxSig: null,
+        });
+      }
+      await saveAlarm(null);
       return;
     }
-    setPhase("shooting");
-    let claiming = false;
+
+    setPhase("claiming");
     try {
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.6,
-        skipProcessing: true,
-        base64: true,
+      if (!address) {
+        throw new Error("Sign in again to claim your reward.");
+      }
+
+      const userPubkey = new PublicKey(address);
+      const wakeBefore = await fetchWakeBalance(userPubkey);
+      const tx = await buildClaimRewardTx(userPubkey);
+
+      // Sign with the Privy embedded wallet; broadcast via our own devnet RPC
+      // (see the matching change in app/(tabs)/index.tsx — same reasoning).
+      const signedTx = await signTransaction(tx);
+
+      // C-1: claim_reward requires the backend attestation key as a second
+      // signer. The wallet has signed; the backend now independently re-solves
+      // the submitted math problems and adds its signature. Without it the
+      // network rejects the transaction for a missing signature.
+      const coSignedTx = await coSignClaim({
+        userSignedTx: signedTx,
+        user: address,
+        challengeId,
+        mathAttestation: { solves: solvesRef.current },
       });
-      if (!photo?.uri) throw new Error("no photo");
-      const photoBase64 = photo.base64 ?? null;
-      setPhase("thinking");
-      const results = await classifyPhoto(photo.uri);
-      const hit = matchesChallenge(results, challenge.classIndices);
 
-      if (hit) {
-        try { player.pause(); } catch {}
-        const elapsedMs = Date.now() - firedAt;
+      const claimTxSig = await connection.sendRawTransaction(
+        coSignedTx.serialize(),
+        { skipPreflight: false, preflightCommitment: "confirmed" }
+      );
 
-        // Practice run — no paid alarm, no escrow on-chain, so there's
-        // nothing to claim. Just celebrate that the object was recognised.
-        const isPractice = !alarm?.wagerLamports || !alarm?.depositTxSig;
-        if (isPractice) {
-          setReward({ wakeEarned: 0, sig: null });
-          setPhase("won");
-          if (alarm) {
-            await appendHistory({
-              id: `practice:${alarm.id}`,
-              firedAt,
-              solvedAt: Date.now(),
-              elapsedMs,
-              challengeId: challenge.id,
-              earnedCredits: 0,
-              wagerLamports: 0,
-              depositTxSig: null,
-              claimTxSig: null,
-            });
-          }
-          await saveAlarm(null);
-          return;
-        }
+      await connection.confirmTransaction(claimTxSig, "confirmed");
+      const wakeAfter = await fetchWakeBalance(userPubkey);
+      const wakeEarned = Math.max(0, Number((wakeAfter - wakeBefore).toFixed(2)));
 
-        claiming = true;
-        setPhase("claiming");
+      setReward({ wakeEarned, sig: claimTxSig });
+      setPhase("won");
 
-        const auth = await loadAuth();
-        if (!auth) {
-          throw new Error("Reconnect your account to claim your reward.");
-        }
-
-        const userPubkey = new PublicKey(auth.publicKey);
-        const wakeBefore = await fetchWakeBalance(userPubkey);
-        // elapsedMs is kept for the local history record only — the on-chain
-        // WAKE reward is now flat, so claim_reward no longer takes it.
-        const tx = await buildClaimRewardTx(userPubkey);
-
-        // Sign-only via wallet; broadcast via our own devnet RPC (see the
-        // matching change in app/index.tsx — same reasoning).
-        const signedTxs = await transact(async (wallet) => {
-          await reauthorizeSession(wallet, auth);
-          return wallet.signTransactions({
-            transactions: [tx],
-          });
+      try {
+        await appendHistory({
+          id: String(firedAt),
+          firedAt,
+          solvedAt: Date.now(),
+          elapsedMs,
+          challengeId,
+          earnedCredits: wakeEarned,
+          wagerLamports: alarm?.wagerLamports ?? 0,
+          depositTxSig: alarm?.depositTxSig ?? null,
+          claimTxSig,
         });
-        const signedTx = signedTxs[0];
-        if (!signedTx) {
-          throw new Error("No signed claim transaction was returned. Please try again.");
-        }
-
-        // C-1: claim_reward requires the backend attestation key as a second
-        // signer. The wallet has signed; the backend now independently
-        // verifies the photo and adds its signature. Without it the network
-        // rejects the transaction for a missing signature.
-        if (!photoBase64) {
-          throw new Error("Photo capture failed — your wake-up could not be verified.");
-        }
-        const coSignedTx = await coSignClaim({
-          userSignedTx: signedTx,
-          user: auth.publicKey,
-          challengeId: challenge.id,
-          photoBase64,
-        });
-
-        const claimTxSig = await connection.sendRawTransaction(
-          coSignedTx.serialize(),
-          { skipPreflight: false, preflightCommitment: "confirmed" }
-        );
-
-        await connection.confirmTransaction(claimTxSig, "confirmed");
-        const wakeAfter = await fetchWakeBalance(userPubkey);
-        const wakeEarned = Math.max(
-          0,
-          Number((wakeAfter - wakeBefore).toFixed(2))
-        );
-
-        setReward({ wakeEarned, sig: claimTxSig });
-        setPhase("won");
-
-        try {
-          await appendHistory({
-            id: String(firedAt),
-            firedAt,
-            solvedAt: Date.now(),
-            elapsedMs,
-            challengeId: challenge.id,
-            earnedCredits: wakeEarned,
-            wagerLamports: alarm?.wagerLamports ?? 0,
-            depositTxSig: alarm?.depositTxSig ?? null,
-            claimTxSig,
-          });
-          await saveAlarm(null);
-        } catch (storageError: any) {
-          console.warn("failed to persist claim locally", storageError?.message ?? storageError);
-        }
-      } else {
-        setPhase("wrong");
+        await saveAlarm(null);
+      } catch (storageError: any) {
+        console.warn("failed to persist claim locally", storageError?.message ?? storageError);
       }
     } catch (e: any) {
       const message = String(e?.message ?? e);
@@ -252,22 +250,64 @@ export default function Verify() {
         await markExpired();
         return;
       }
-      if (claiming) {
-        try { player.play(); } catch {}
+      // Claim failed (network / wallet / attestation). Resume ringing and let
+      // the user retry the claim without re-solving the whole streak.
+      try { player.play(); } catch {}
+      Alert.alert("Reward failed", message);
+      setPhase("claimFailed");
+    }
+  };
+
+  const onPressDigit = (d: string) => {
+    if (phase !== "idle") return;
+    setInput((prev) => (prev.length >= MAX_INPUT ? prev : prev + d));
+  };
+
+  const onBackspace = () => {
+    if (phase !== "idle") return;
+    setInput((prev) => prev.slice(0, -1));
+  };
+
+  const onSubmit = async () => {
+    if (phase !== "idle" || input.length === 0) return;
+    if (alarm && Date.now() > alarm.triggerAt + CLAIM_WINDOW_MS) {
+      await markExpired();
+      return;
+    }
+    const value = parseInt(input, 10);
+    if (Number.isNaN(value)) {
+      setInput("");
+      return;
+    }
+
+    if (value === problem.answer) {
+      Vibration.vibrate(15);
+      solvesRef.current = [...solvesRef.current, { problem, submittedAnswer: value }];
+      setInput("");
+      const nextPos = position + 1;
+      if (nextPos < REQUIRED_STREAK) {
+        setPosition(nextPos);
+        setProblem(generateForPosition(nextPos));
+      } else {
+        await runClaim();
       }
-      Alert.alert(
-        claiming ? "Reward failed" : "Capture failed",
-        message
-      );
-      setPhase("idle");
+    } else {
+      Vibration.vibrate(60);
+      setInput("");
+      triggerShake();
+      // Wrong answer does not advance the streak — re-roll a fresh problem at
+      // the SAME tier so a lucky guess can't be repeated.
+      setProblem(generateForPosition(position));
     }
   };
 
   const onDone = () => router.replace("/");
 
+  // ─── Render ────────────────────────────────────────────────────────────────
+
   if (alarmLoaded && !alarm) {
     return (
-      <View style={[s.screen, { padding: 24 }]}>
+      <View style={[s.screen, s.centerPad]}>
         <Text style={s.h1}>No active challenge</Text>
         <Text style={s.sub}>Set or try an alarm from the Alarm tab.</Text>
         <Pressable onPress={onDone} style={s.btn}>
@@ -279,19 +319,19 @@ export default function Verify() {
 
   if (phase === "won") {
     return (
-      <View style={[s.screen, { padding: 24 }]}>
+      <View style={[s.screen, s.centerPad]}>
         <Text style={s.resultMark}>✓</Text>
         <Text style={s.win}>Awake!</Text>
         {reward?.sig ? (
           <>
             <Text style={s.sub}>Reward earned</Text>
-            <Text style={s.bigOrange}>+{reward.wakeEarned.toFixed(2)} WAKE</Text>
+            <Text style={s.bigStat}>+{reward.wakeEarned.toFixed(2)} WAKE</Text>
             <Text style={s.mono} numberOfLines={1}>Transaction {reward.sig.slice(0, 16)}...</Text>
           </>
         ) : (
           <>
             <Text style={s.sub}>Practice complete</Text>
-            <Text style={s.bigOrange}>Nice work</Text>
+            <Text style={s.bigStat}>Nice work</Text>
           </>
         )}
         <Pressable onPress={onDone} style={s.btn}>
@@ -303,7 +343,7 @@ export default function Verify() {
 
   if (phase === "expired") {
     return (
-      <View style={[s.screen, { padding: 24 }]}>
+      <View style={[s.screen, s.centerPad]}>
         <Text style={s.resultMark}>!</Text>
         <Text style={s.win}>Missed</Text>
         <Text style={s.sub}>
@@ -316,99 +356,208 @@ export default function Verify() {
     );
   }
 
+  if (phase === "claimFailed") {
+    return (
+      <View style={[s.screen, s.centerPad]}>
+        <Text style={s.h1}>Reward didn’t go through</Text>
+        <Text style={s.sub}>
+          You solved the challenge — the on-chain reward just failed to send.
+          Your alarm is still active; try again.
+        </Text>
+        <Pressable onPress={runClaim} style={s.btn}>
+          <Text style={s.btnText}>Try reward again</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const shakeStyle = {
+    // `as any`: RN's transform tuple typing rejects a mixed [translate, scale]
+    // array even though it's valid at runtime.
+    transform: [
+      {
+        translateX: shake.interpolate({
+          inputRange: [-1, 1],
+          outputRange: [-12, 12],
+        }),
+      },
+      { scale: pop },
+    ] as any,
+  };
+
   return (
     <View style={s.screen}>
-      <View style={s.banner}>
-        <Text style={s.bannerLabel}>Photograph a</Text>
-        <Text style={s.bannerTarget}>
-          {challenge?.label?.toUpperCase()}
-        </Text>
+      <View style={s.header}>
+        <Text style={s.kicker}>Solve to wake up</Text>
+        <View style={s.dots}>
+          {Array.from({ length: REQUIRED_STREAK }).map((_, i) => (
+            <View key={i} style={[s.dot, i < position && s.dotFilled]} />
+          ))}
+        </View>
       </View>
 
-      <CameraView ref={cameraRef} style={s.camera} facing="back" />
+      <View style={s.problemArea}>
+        <Animated.View style={[s.problemCard, shakeStyle]}>
+          <Text style={s.expression} accessibilityLabel={`Solve ${problem.display}`}>
+            {problem.display}
+          </Text>
+          <View style={s.answerField}>
+            <Text style={[s.answer, !input.length && s.answerEmpty]}>
+              {input.length ? input : "?"}
+            </Text>
+          </View>
+        </Animated.View>
+      </View>
 
-      {(phase === "thinking" || phase === "claiming") && (
+      {phase === "claiming" && (
         <View style={s.statusOverlay}>
           <ActivityIndicator size="large" color={COLOR.text} />
-          <Text style={s.statusTitle}>
-            {phase === "claiming" ? "Sending your reward" : "Verifying your photo"}
-          </Text>
+          <Text style={s.statusTitle}>Sending your reward</Text>
         </View>
       )}
 
-      <View style={s.controls}>
-        {phase === "wrong" && (
-          <View style={{ marginBottom: 8 }}>
-            <Text style={s.wrong}>Not a {challenge?.label}. Try another angle.</Text>
+      <View style={s.keypad}>
+        {[["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]].map((row) => (
+          <View key={row.join("")} style={s.keyRow}>
+            {row.map((d) => (
+              <Pressable key={d} onPress={() => onPressDigit(d)} style={s.key}>
+                <Text style={s.keyText}>{d}</Text>
+              </Pressable>
+            ))}
           </View>
-        )}
-        <Pressable
-          onPress={onShoot}
-          disabled={phase === "shooting" || phase === "thinking" || phase === "claiming"}
-          style={s.shutter}
-        >
-          <View style={s.shutterInner} />
-        </Pressable>
+        ))}
+        <View style={s.keyRow}>
+          <Pressable onPress={onBackspace} style={[s.key, s.keyMuted]}>
+            <Text style={s.keyTextMuted}>⌫</Text>
+          </Pressable>
+          <Pressable onPress={() => onPressDigit("0")} style={s.key}>
+            <Text style={s.keyText}>0</Text>
+          </Pressable>
+          <Pressable
+            onPress={onSubmit}
+            disabled={input.length === 0}
+            style={[s.key, s.keySubmit, input.length === 0 && s.keyDisabled]}
+          >
+            <Text style={s.keySubmitText}>✓</Text>
+          </Pressable>
+        </View>
       </View>
     </View>
   );
 }
 
-// Mono palette — mirrors branding/src/palette.ts. Keep in sync with index.tsx.
-const COLOR = {
-  bg: "#0a0a0a",
-  surface: "#161616",
-  border: "#2a2a2a",
-  muted: "#888888",
-  text: "#f0f0f0",
-  textSoft: "#b8b8b8",
-  highlight: "#ffffff",
-} as const;
-
 const s = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#000" },
-  h1: { color: COLOR.text, fontSize: 24, fontWeight: "700", margin: 24 },
-  sub: { color: COLOR.muted, textAlign: "center", marginTop: 4 },
-  // Win check — pure white. The "win" feeling comes from the bold size and
-  // ✓ glyph, not from a green tint.
-  resultMark: { color: COLOR.highlight, fontSize: 56, fontWeight: "700", textAlign: "center", marginTop: 72 },
-  // Banner — solid elevated surface, no chromatic accent.
-  banner: { backgroundColor: COLOR.surface, padding: 16, alignItems: "center", borderBottomWidth: 1, borderBottomColor: COLOR.border },
-  bannerLabel: { color: COLOR.muted },
-  bannerTarget: { color: COLOR.text, fontSize: 28, fontWeight: "800", letterSpacing: 1 },
-  camera: { flex: 1 },
-  statusOverlay: {
-    position: "absolute",
-    top: 120,
-    left: 24,
-    right: 24,
-    zIndex: 5,
-    backgroundColor: "rgba(0,0,0,0.82)",
-    borderRadius: 18,
-    paddingVertical: 24,
-    paddingHorizontal: 20,
+  screen: { flex: 1, backgroundColor: COLOR.bg },
+  centerPad: { padding: SPACE.xl, alignItems: "center" },
+  h1: { color: COLOR.text, fontSize: FONT.size.x2, fontWeight: FONT.weight.heavy, marginVertical: SPACE.xl, textAlign: "center" },
+  sub: { color: COLOR.muted, textAlign: "center", marginTop: SPACE.xs, fontSize: FONT.size.md, lineHeight: 22 },
+
+  header: {
+    paddingTop: 64,
+    paddingHorizontal: SPACE.xl,
     alignItems: "center",
   },
-  statusTitle: { color: COLOR.text, fontSize: 18, fontWeight: "700", marginTop: 14 },
-  controls: { padding: 24, alignItems: "center", backgroundColor: "#000" },
-  shutter: { width: 78, height: 78, borderRadius: 39, backgroundColor: "#fff2", justifyContent: "center", alignItems: "center", marginTop: 12 },
-  shutterInner: { width: 64, height: 64, borderRadius: 32, backgroundColor: COLOR.text },
-  // Wrong state — muted grey, distinguished by the × glyph + text rather than red.
-  wrong: { color: COLOR.muted, textAlign: "center" },
-  // Debug — what the model actually predicted. Visible so we can fix the
-  // ImageNet class-index map empirically based on real shots.
-  debugGuess: {
+  kicker: {
     color: COLOR.muted,
-    fontSize: 11,
-    fontFamily: "monospace",
-    textAlign: "center",
-    marginTop: 6,
+    textTransform: "uppercase",
+    letterSpacing: 1.5,
+    fontSize: FONT.size.sm,
+    fontWeight: FONT.weight.bold,
   },
-  win: { color: COLOR.text, fontSize: 44, fontWeight: "800", textAlign: "center", marginTop: 12 },
-  // Reward number — uppercase pure white, oversized. Was the orange focal point.
-  bigOrange: { color: COLOR.highlight, fontSize: 56, fontWeight: "900", textAlign: "center", marginTop: 12 },
-  mono: { color: COLOR.muted, textAlign: "center", fontFamily: "monospace", marginTop: 12, fontSize: 12 },
-  // Done button — light fill, dark text (same primary CTA pattern as home).
-  btn: { backgroundColor: COLOR.text, padding: 16, borderRadius: 12, marginTop: 32, alignItems: "center" },
-  btnText: { color: COLOR.bg, fontWeight: "700", fontSize: 16 },
+  dots: { flexDirection: "row", gap: SPACE.md, marginTop: SPACE.lg },
+  dot: {
+    width: 12,
+    height: 12,
+    borderRadius: RADIUS.pill,
+    borderWidth: 2,
+    borderColor: COLOR.border,
+    backgroundColor: COLOR.bg,
+  },
+  dotFilled: { backgroundColor: COLOR.primary, borderColor: COLOR.primary },
+
+  problemArea: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: SPACE.xl,
+  },
+  // The expression now floats on an elevated white flashcard rather than
+  // sitting as bare text — gives the wake moment presence and depth.
+  problemCard: {
+    alignSelf: "stretch",
+    backgroundColor: COLOR.bg,
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: COLOR.border,
+    paddingVertical: SPACE.x3,
+    paddingHorizontal: SPACE.xl,
+    alignItems: "center",
+    ...SHADOW.lg,
+  },
+  expression: {
+    color: COLOR.text,
+    fontSize: FONT.size.x5,
+    fontWeight: FONT.weight.heavy,
+    textAlign: "center",
+    letterSpacing: -1,
+  },
+  answerField: {
+    marginTop: SPACE.xl,
+    minWidth: 140,
+    borderBottomWidth: 2,
+    borderBottomColor: COLOR.border,
+    alignItems: "center",
+    paddingBottom: SPACE.sm,
+  },
+  answer: {
+    color: COLOR.text,
+    fontSize: FONT.size.x3,
+    fontWeight: FONT.weight.bold,
+    minHeight: 44,
+  },
+  answerEmpty: { color: COLOR.border },
+
+  statusOverlay: {
+    position: "absolute",
+    top: 140,
+    left: SPACE.xl,
+    right: SPACE.xl,
+    zIndex: 5,
+    backgroundColor: COLOR.surface,
+    borderColor: COLOR.border,
+    borderWidth: 1,
+    borderRadius: RADIUS.lg,
+    paddingVertical: SPACE.xl,
+    paddingHorizontal: SPACE.lg,
+    alignItems: "center",
+  },
+  statusTitle: { color: COLOR.text, fontSize: FONT.size.lg, fontWeight: FONT.weight.bold, marginTop: SPACE.md },
+
+  keypad: { padding: SPACE.lg, gap: SPACE.md },
+  keyRow: { flexDirection: "row", gap: SPACE.md },
+  key: {
+    flex: 1,
+    height: 68,
+    borderRadius: RADIUS.lg,
+    backgroundColor: COLOR.bg,
+    borderWidth: 1,
+    borderColor: COLOR.border,
+    justifyContent: "center",
+    alignItems: "center",
+    ...SHADOW.sm,
+  },
+  keyText: { color: COLOR.text, fontSize: FONT.size.x2, fontWeight: FONT.weight.bold },
+  keyMuted: { backgroundColor: COLOR.surfaceAlt, ...SHADOW.sm },
+  keyTextMuted: { color: COLOR.muted, fontSize: FONT.size.xl, fontWeight: FONT.weight.bold },
+  keySubmit: { backgroundColor: COLOR.primary, borderColor: COLOR.primary, ...SHADOW.md },
+  keySubmitText: { color: COLOR.inverse, fontSize: FONT.size.x2, fontWeight: FONT.weight.black },
+  keyDisabled: { opacity: 0.4 },
+
+  resultMark: { color: COLOR.text, fontSize: FONT.size.x4, fontWeight: FONT.weight.heavy, textAlign: "center", marginTop: 72 },
+  win: { color: COLOR.text, fontSize: FONT.size.x4, fontWeight: FONT.weight.black, textAlign: "center", marginTop: SPACE.md },
+  bigStat: { color: COLOR.text, fontSize: FONT.size.x4, fontWeight: FONT.weight.black, textAlign: "center", marginTop: SPACE.md },
+  mono: { color: COLOR.muted, textAlign: "center", fontFamily: "monospace", marginTop: SPACE.md, fontSize: FONT.size.sm },
+
+  btn: { backgroundColor: COLOR.primary, paddingVertical: SPACE.lg, paddingHorizontal: SPACE.x2, borderRadius: RADIUS.md, marginTop: SPACE.x2, alignItems: "center" },
+  btnText: { color: COLOR.inverse, fontWeight: FONT.weight.bold, fontSize: FONT.size.md },
 });

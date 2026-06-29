@@ -2,40 +2,24 @@
  * Independent, server-side verification of the wake challenge.
  *
  * SECURITY — this is the trust anchor for audit finding C-1. The on-chain
- * program cannot inspect a photo, so it trusts THIS function's verdict, carried
- * by the verification-authority co-signature. The phone's on-device ML result
- * is deliberately NOT trusted: the user controls the phone and could fake it.
+ * program cannot verify the challenge itself, so it trusts THIS function's
+ * verdict, carried by the verification-authority co-signature. The phone's
+ * self-reported success is deliberately NOT trusted: the user controls the
+ * phone and could fake it.
  *
- * This is a STUB and it FAILS CLOSED — until you implement real verification it
- * rejects every request, unless `ATTEST_SKIP_PHOTO_CHECK=true` is set (local
- * plumbing tests only).
- *
- * To implement for real, pick one:
- *   - Port `app/lib/classifier.ts` (the TFLite ImageNet classifier) to run
- *     server-side on the decoded JPEG, then match the result against the
- *     challenge's expected class indices (see `app/lib/objects.ts`).
- *   - Call a hosted vision API and map its labels to the challenge object.
- *
- * Whatever you choose, it must be something the user cannot influence.
+ * The wake mechanic is a math challenge: the user must solve a streak of
+ * escalating arithmetic problems. Here we re-solve every submitted problem
+ * from its structure and confirm the user's answers — something the user
+ * cannot forge, because a wrong answer simply won't recompute.
  */
-export async function verifyChallenge(
-  photoBase64: string,
+import { verifyMathAttestation } from "./mathEvaluator";
+
+export function verifyChallenge(
+  mathAttestation: unknown,
   challengeId: string
-): Promise<boolean> {
-  if (process.env.ATTEST_SKIP_PHOTO_CHECK === "true") {
-    console.warn(
-      `[attest] ATTEST_SKIP_PHOTO_CHECK=true — NOT verifying the photo for ` +
-        `challenge "${challengeId}" (DEV ONLY — never enable in production)`
-    );
-    return true;
-  }
-
-  // Referenced so the stub signature stays honest once real logic lands.
-  void photoBase64;
+): boolean {
+  // challengeId is retained as an opaque deposit tag (it is hashed on-chain at
+  // wager time) but is not part of the math verdict.
   void challengeId;
-
-  throw new Error(
-    "verifyChallenge is not implemented — implement real server-side photo " +
-      "verification, or set ATTEST_SKIP_PHOTO_CHECK=true for local dev"
-  );
+  return verifyMathAttestation(mathAttestation);
 }
